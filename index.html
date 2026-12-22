@@ -1012,7 +1012,7 @@ body[data-phase="4"] #dock{opacity:1; pointer-events:auto; transform:translateX(
   background:rgba(18,18,22,.88); border:1px solid rgba(255,222,170,.36);
   color:#ffecd0; font-family:var(--font-serif); font-size:13px; letter-spacing:.12em;
   backdrop-filter:blur(14px); box-shadow:0 12px 32px rgba(0,0,0,.5);
-  transition:opacity .35s ease, transform .35s var(--ease); white-space:nowrap; max-width:90vw;
+  transition:opacity .35s ease, transform .35s var(--ease); white-space:normal; text-align:center; line-height:1.6; max-width:min(90vw, 620px); border-radius:16px;
 }
 #toast.show{opacity:1; transform:translateX(-50%) translateY(0);}
 
@@ -1584,6 +1584,7 @@ body[data-phase="4"] #dock{opacity:1; pointer-events:auto; transform:translateX(
 
     <div class="modal-actions">
       <button class="ghost" id="resetBtn" type="button">恢复默认</button>
+      <button class="ghost" id="shareShortBtn" type="button" title="不含照片，链接更短，适合微信 / QQ 直接发送">仅文字短链</button>
       <button class="primary" id="shareBtn" type="button">生成我的专属雪夜</button>
     </div>
   </div>
@@ -1640,15 +1641,20 @@ const Config = (() => {
     let loaded = null;
     let fromURL = false;
     try {
-      const q = new URLSearchParams(location.search);
-      if (['to', 'from', 'title', 'msg', 'photo'].some(k => q.has(k))) {
+      const qs = new URLSearchParams(location.search);
+      let hs = location.hash || '';
+      if (hs.charAt(0) === '#') hs = hs.slice(1);
+      const qh = new URLSearchParams(hs);
+      const has = k => qs.has(k) || qh.has(k);
+      const val = k => qs.has(k) ? qs.get(k) : qh.get(k);
+      if (['to', 'from', 'title', 'msg', 'photo'].some(has)) {
         fromURL = true;
-        const to = clean(q.get('to'), 12, DEFAULTS.to);
+        const to = clean(val('to'), 12, DEFAULTS.to);
         loaded = {
-          to, from: clean(q.get('from'), 12, DEFAULTS.from),
-          title: clean(q.get('title'), 20, DEFAULTS.title),
-          msg: q.has('msg') ? clean(q.get('msg'), 60, '') : msgFor(to),
-          photo: (q.get('photo') || '').startsWith('data:image/') ? q.get('photo') : ''
+          to, from: clean(val('from'), 12, DEFAULTS.from),
+          title: clean(val('title'), 20, DEFAULTS.title),
+          msg: has('msg') ? clean(val('msg'), 60, '') : msgFor(to),
+          photo: (val('photo') || '').startsWith('data:image/') ? val('photo') : ''
         };
         if (!loaded.msg) loaded.msg = msgFor(to);
       }
@@ -1714,21 +1720,22 @@ const Config = (() => {
     }
   }
 
-  function buildQuery() {
+  function buildQuery(withPhoto) {
     const q = new URLSearchParams();
     q.set('to', state.to);
     q.set('from', state.from);
     q.set('title', state.title);
     q.set('msg', state.msg);
-    if (state.photo) q.set('photo', state.photo);
+    if (withPhoto !== false && state.photo) q.set('photo', state.photo);
     return q.toString();
   }
-  function shareURL() {
-    return location.href.split('?')[0].split('#')[0] + '?' + buildQuery();
+  /* 分享链接走 #hash：照片 base64 不进入 HTTP 请求行，避免 GitHub Pages 414 */
+  function shareURL(withPhoto) {
+    return location.href.split('?')[0].split('#')[0] + '#' + buildQuery(withPhoto !== false);
   }
   function updateURL() {
     try {
-      history.replaceState(null, '', location.pathname + '?' + buildQuery());
+      history.replaceState(null, '', location.pathname + '#' + buildQuery(true));
     } catch (e) { /* 某些本地环境禁止 replaceState */ }
   }
   function saveNow() {
@@ -3028,19 +3035,21 @@ $('#fPhoto').addEventListener('change', e => {
     img.onload = () => {
       const side = Math.min(img.width, img.height);
       if (!side) { toast('照片读取失败，换一张试试'); return; }
-      const out = Math.min(420, side);
+      const out = Math.min(260, side);
       const c = document.createElement('canvas');
       c.width = c.height = out;
       const g = c.getContext('2d');
       g.fillStyle = '#2a1a12';
       g.fillRect(0, 0, out, out);
       g.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, out, out);
-      let data = c.toDataURL('image/jpeg', 0.76);
-      if (data.length > 130000) {
+      let webpOK = true;
+      try { webpOK = c.toDataURL('image/webp', 0.8).indexOf('data:image/webp') === 0; } catch (e) { webpOK = false; }
+      let data = webpOK ? c.toDataURL('image/webp', 0.70) : c.toDataURL('image/jpeg', 0.72);
+      if (data.length > 8500) {
         const c2 = document.createElement('canvas');
-        c2.width = c2.height = 300;
-        c2.getContext('2d').drawImage(c, 0, 0, 300, 300);
-        data = c2.toDataURL('image/jpeg', 0.62);
+        c2.width = c2.height = 190;
+        c2.getContext('2d').drawImage(c, 0, 0, 190, 190);
+        data = webpOK ? c2.toDataURL('image/webp', 0.62) : c2.toDataURL('image/jpeg', 0.62);
       }
       Config.setField('photo', data);
       Config.apply();
@@ -3067,19 +3076,18 @@ $('#resetBtn').addEventListener('click', () => {
   toast('已恢复默认雪夜');
 });
 
-$('#shareBtn').addEventListener('click', async () => {
-  const url = Config.shareURL();
+async function copyText(text) {
   let ok = false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(text);
       ok = true;
     }
   } catch (e) { /* 走降级 */ }
   if (!ok) {
     try {
       const ta = document.createElement('textarea');
-      ta.value = url;
+      ta.value = text;
       ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
       document.body.appendChild(ta);
       ta.select();
@@ -3087,10 +3095,30 @@ $('#shareBtn').addEventListener('click', async () => {
       ta.remove();
     } catch (e) { /* 忽略 */ }
   }
+  return ok;
+}
+async function doShare(withPhoto) {
+  const url = Config.shareURL(withPhoto);
+  const ok = await copyText(url);
   Config.scheduleSave(0);
-  toast(ok ? '专属链接已复制，去发给 TA 吧 ✦' : '链接已生成：复制地址栏即可分享');
-  if (ok) closeModal();
-});
+  if (withPhoto) {
+    if (ok) {
+      toast(url.length > 3500 ? '完整链接已复制 · 若聊天被截断，请改用「仅文字短链」' : '专属链接已复制，去发给 TA 吧 ✦');
+      closeModal();
+    } else {
+      toast('链接已生成：复制地址栏即可分享');
+    }
+  } else {
+    if (ok) {
+      toast('文字版短链已复制，好友打开即是同一段文字 ✦');
+      closeModal();
+    } else {
+      toast('短链生成失败，请重试');
+    }
+  }
+}
+$('#shareBtn').addEventListener('click', () => doShare(true));
+$('#shareShortBtn').addEventListener('click', () => doShare(false));
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
